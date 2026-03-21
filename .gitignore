@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+
+# colcon
+build/
+install/
+log/
+
+# PlatformIO
+.pio/
+.vscode/
