@@ -71,13 +71,13 @@ void loop() {
         state = S0_HOME;
         setOutputs(1, 0, 0);
       } else if (LI && IMU && IR) {
-        state = S4_SHOOT
+        state = S4_SHOOT;
         setOutputs(0, 0, 1);
       } else if (LI && !IR) {
-        state = S3_CLEAR_HILL
+        state = S3_CLEAR_HILL;
         setOutputs(1, 0, 0);            
       } else if (LI) {
-        state = S2_ALLEGIANCE
+        state = S2_ALLEGIANCE;
         setOutputs(0, 1, 0);    
       }
       break;
@@ -94,10 +94,10 @@ void loop() {
         state = S1_SEARCH;
         setOutputs(1, 0, 0);
       } else if (!IR) {
-        state = S3_CLEAR_HILL
+        state = S3_CLEAR_HILL;
         setOutputs(1, 0, 0);    
       } else if (IMU) {
-        state = S4_SHOOT
+        state = S4_SHOOT;
         setOutputs(0, 0, 1);
       }
       break;
@@ -113,10 +113,10 @@ void loop() {
         state = S1_SEARCH;
         setOutputs(1, 0, 0);
       } else if (IR && !IMU) {
-        state = S2_ALLEGIANCE
+        state = S2_ALLEGIANCE;
         setOutputs(0, 1, 0);    
       } else if (IR && IMU) {
-        state = S4_SHOOT
+        state = S4_SHOOT;
         setOutputs(0, 0, 1);
       }
       break;
@@ -132,10 +132,10 @@ void loop() {
         state = S1_SEARCH;
         setOutputs(1, 0, 0);
       } else if (!IR) {
-        state = S3_CLEAR_HILL
+        state = S3_CLEAR_HILL;
         setOutputs(1, 0, 0);    
       } else if (!IMU) {
-        state = S2_ALLEGIANCE
+        state = S2_ALLEGIANCE;
         setOutputs(0, 0, 1);
       } else if (US) {
         // Wait for 2 seconds logic
