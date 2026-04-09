@@ -1,11 +1,11 @@
 """
-lidar_slam_launch.py  —  RPLidar C1 + SLAM Toolbox, no encoders, ROS2 Jazzy
-=============================================================================
+lidar_slam_launch.py  —  RPLidar C1 + SLAM Toolbox + ESP32 Odometry, ROS2 Jazzy
+=================================================================================
 Usage:
     ros2 launch lidar_slam_launch.py
 
 Optional args:
-    serial_port:=/dev/ttyUSB0
+    lidar_port:=/dev/ttyUSB0      (RPLidar serial port)
     serial_baudrate:=460800
     rviz:=true
 
@@ -13,17 +13,21 @@ Save map when done:
     ros2 run nav2_map_server map_saver_cli -f ~/my_map
 
 Prerequisites:
-    sudo apt install ros-jazzy-slam-toolbox ros-jazzy-rplidar-ros ros-jazzy-nav2-map-server
+    sudo apt install ros-jazzy-slam-toolbox ros-jazzy-rplidar-ros ros-jazzy-nav2-map-server ros-jazzy-robot-localization
     sudo usermod -aG dialout $USER   # then re-login
+
+Before launching:
+    Start micro-ROS agent in a separate terminal:
+    ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/ttyUSB1 -b 115200
+    (adjust port — RPLidar is usually ttyUSB0, ESP32 is usually ttyUSB1)
 """
 
 import tempfile
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, TimerAction
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, LifecycleNode
-from lifecycle_msgs.msg import Transition
+from launch_ros.actions import Node
 
 
 RVIZ_CONFIG = """\
@@ -57,10 +61,24 @@ Visualization Manager:
         Reliability Policy: Best Effort
         Value: /scan
       Value: true
+    - Class: rviz_default_plugins/Odometry
+      Enabled: true
+      Name: Odometry
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /odom
+      Value: true
     - Class: rviz_default_plugins/TF
       Enabled: true
       Marker Scale: 0.5
       Name: TF
+      Value: true
+    - Class: rviz_default_plugins/RobotModel
+      Enabled: false
+      Name: RobotModel
       Value: true
   Enabled: true
   Global Options:
@@ -86,7 +104,7 @@ Window Geometry:
 
 
 def launch_setup(context, *args, **kwargs):
-    serial_port     = LaunchConfiguration("serial_port").perform(context)
+    lidar_port      = LaunchConfiguration("lidar_port").perform(context)
     serial_baudrate = LaunchConfiguration("serial_baudrate").perform(context)
     open_rviz       = LaunchConfiguration("rviz").perform(context)
 
@@ -105,7 +123,7 @@ def launch_setup(context, *args, **kwargs):
         executable="rplidar_node",
         name="rplidar_node",
         parameters=[{
-            "serial_port":      serial_port,
+            "serial_port":      lidar_port,
             "serial_baudrate":  int(serial_baudrate),
             "frame_id":         "laser",
             "angle_compensate": True,
@@ -114,20 +132,9 @@ def launch_setup(context, *args, **kwargs):
         output="screen",
     ))
 
-    # ── Static transforms ─────────────────────────────────────────────────────
-    nodes.append(Node(
-        package="tf2_ros",
-        executable="static_transform_publisher",
-        name="odom_to_base_link",
-        arguments=[
-            "--x", "0", "--y", "0", "--z", "0",
-            "--roll", "0", "--pitch", "0", "--yaw", "0",
-            "--frame-id", "odom",
-            "--child-frame-id", "base_link",
-        ],
-        output="screen",
-    ))
-
+    # ── Static transform: base_link → laser only ──────────────────────────────
+    # odom → base_link is now published DYNAMICALLY by the ESP32 via micro-ROS.
+    # Only the static lidar mounting transform remains here.
     nodes.append(Node(
         package="tf2_ros",
         executable="static_transform_publisher",
@@ -141,9 +148,32 @@ def launch_setup(context, *args, **kwargs):
         output="screen",
     ))
 
+    # ── Robot Localization EKF (fuses /odom for smoother SLAM input) ──────────
+    nodes.append(Node(
+        package="robot_localization",
+        executable="ekf_node",
+        name="ekf_filter_node",
+        parameters=[{
+            "frequency":          30.0,
+            "sensor_timeout":     0.1,
+            "two_d_mode":         True,
+            "odom_frame":         "odom",
+            "base_link_frame":    "base_link",
+            "world_frame":        "odom",
+            "publish_tf":         True,
+            "odom0":              "/odom",
+            "odom0_config": [
+                True,  True,  False,   # x, y, z
+                False, False, True,    # roll, pitch, yaw
+                True,  True,  False,   # vx, vy, vz
+                False, False, True,    # vroll, vpitch, vyaw
+                False, False, False,   # ax, ay, az
+            ],
+        }],
+        output="screen",
+    ))
+
     # ── SLAM Toolbox ──────────────────────────────────────────────────────────
-    # Use the non-lifecycle "online_async" executable which starts immediately.
-    # (The lifecycle variant requires configure+activate calls before it subscribes.)
     slam_params = {
         "solver_plugin":                      "solver_plugins::CeresSolver",
         "ceres_linear_solver":                "SPARSE_NORMAL_CHOLESKY",
@@ -169,12 +199,12 @@ def launch_setup(context, *args, **kwargs):
         "use_scan_matching":                  True,
         "use_scan_barycenter":                True,
         "minimum_travel_distance":            0.05,
-        "minimum_travel_heading":             0.1,
+        "minimum_travel_heading":             0.02,
         "scan_buffer_size":                   10,
         "scan_buffer_maximum_scan_distance":  10.0,
-        "link_match_minimum_response_fine":   0.1,
-        "distance_variance_penalty":          0.5,
-        "angle_variance_penalty":             1.0,
+        "link_match_minimum_response_fine":   0.2,
+        "distance_variance_penalty":          0.3,
+        "angle_variance_penalty":             0.3,
         "fine_search_angle_offset":           0.00349,
         "coarse_search_angle_offset":         0.349,
         "coarse_angle_resolution":            0.0349,
@@ -185,7 +215,7 @@ def launch_setup(context, *args, **kwargs):
         "loop_search_space_dimension":        8.0,
         "loop_match_minimum_response_coarse": 0.35,
         "loop_match_maximum_variance_coarse": 3.0,
-        "loop_match_minimum_response_fine":   0.45,
+        "loop_match_minimum_response_fine":   0.55,
         "loop_match_maximum_variance_fine":   0.5,
         "correlative_scan_sensor_range":      5.0,
         "correlative_scan_step_size":         0.025,
@@ -193,7 +223,7 @@ def launch_setup(context, *args, **kwargs):
 
     nodes.append(Node(
         package="slam_toolbox",
-        executable="sync_slam_toolbox_node",   # <-- non-lifecycle, starts immediately
+        executable="sync_slam_toolbox_node",
         name="slam_toolbox",
         parameters=[slam_params],
         output="screen",
@@ -215,7 +245,7 @@ def launch_setup(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
-            "serial_port", default_value="/dev/ttyUSB0",
+            "lidar_port", default_value="/dev/ttyUSB0",
             description="Serial port for RPLidar C1",
         ),
         DeclareLaunchArgument(
@@ -229,10 +259,14 @@ def generate_launch_description():
         LogInfo(msg=(
             "\n"
             "==============================================================\n"
-            "  Lidar SLAM mapping started (no-encoder mode)\n"
+            "  Lidar SLAM mapping started (encoder + odometry mode)\n"
             "--------------------------------------------------------------\n"
-            "  Move the RPi+lidar slowly around your environment.\n"
-            "  Watch the map build in RViz2 (/map topic).\n"
+            "  Make sure micro-ROS agent is running in another terminal:\n"
+            "    ros2 run micro_ros_agent micro_ros_agent serial \\\n"
+            "         --dev /dev/ttyUSB1 -b 115200\n"
+            "\n"
+            "  Drive with teleop in another terminal:\n"
+            "    ros2 run teleop_twist_keyboard teleop_twist_keyboard\n"
             "\n"
             "  When done, save the map:\n"
             "    ros2 run nav2_map_server map_saver_cli -f ~/my_map\n"
