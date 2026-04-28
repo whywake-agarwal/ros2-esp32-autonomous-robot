@@ -2,15 +2,18 @@
 """
 waypoint_navigator.py — Navigate through a sequence of waypoints.
 
-Sends each waypoint to /navigate_to_pose action server, waits for the goal
-to succeed (or fail), then waits 30 seconds before moving to the next point.
+Publishes an initial pose to AMCL, then sends each waypoint to the
+/navigate_to_pose action server, waits for the goal to succeed (or fail),
+then waits 30 seconds before moving to the next point.
 
 USAGE:
   python3 waypoint_navigator.py
 
   Optional flags:
-    --wait <seconds>   Pause time at each waypoint (default 30)
-    --loop             Repeat the waypoint list forever
+    --wait <seconds>      Pause time at each waypoint (default 30)
+    --loop                Repeat the waypoint list forever
+    --skip-initial-pose   Don't publish an initial pose (use if AMCL is
+                          already localized)
 """
 
 import argparse
@@ -20,25 +23,32 @@ import time
 import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
-from rclpy.duration import Duration
+from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy
 
 from nav2_msgs.action import NavigateToPose
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from action_msgs.msg import GoalStatus
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Waypoints: (x, y, yaw) in metres, radians, in the "map" frame
+# Initial pose: (x, y, yaw) in metres, radians, in the "map" frame
 # ─────────────────────────────────────────────────────────────────────────────
-# WAYPOINTS = [
-#     ("waypoint_1", 1.069, -0.156, 0.5061),
-#     ("waypoint_2", 1.826,  0.263, 0.5061),
-#     ("waypoint_3", 2.425,  0.743, 0.5061),
-# ]
+INITIAL_POSE = (2.2, 0.2, math.pi / 2)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Waypoints: (name, x, y, yaw) in metres, radians, in the "map" frame
+# ─────────────────────────────────────────────────────────────────────────────
 WAYPOINTS = [
-    (0.385, 0.998, 3.121),
-    (0.510, 0.915, 3.142),
+    ("waypoint_1", 1.3716, 0.8128, math.pi),
+    ("waypoint_2", 0.4572, 0.8128, math.pi),
 ]
+
+# Default covariance for the initial pose (matches RViz "2D Pose Estimate")
+# 6x6 row-major matrix: [x, y, z, roll, pitch, yaw]
+DEFAULT_COVARIANCE = [0.0] * 36
+DEFAULT_COVARIANCE[0]  = 0.25     # x variance  (0.5 m std-dev)
+DEFAULT_COVARIANCE[7]  = 0.25     # y variance  (0.5 m std-dev)
+DEFAULT_COVARIANCE[35] = 0.06853  # yaw variance (~PI/12 std-dev)
 
 
 def yaw_to_quaternion(yaw):
@@ -50,6 +60,18 @@ class WaypointNavigator(Node):
     def __init__(self):
         super().__init__("waypoint_navigator")
         self._action_client = ActionClient(self, NavigateToPose, "navigate_to_pose")
+
+        # AMCL's /initialpose subscriber uses transient_local durability so
+        # latching the message ensures it's received even if AMCL starts late.
+        initialpose_qos = QoSProfile(
+            depth=1,
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self._initialpose_pub = self.create_publisher(
+            PoseWithCovarianceStamped, "/initialpose", initialpose_qos
+        )
+
         self._result_status = None
         self._goal_done = False
 
@@ -60,6 +82,49 @@ class WaypointNavigator(Node):
             return False
         self.get_logger().info("Connected to /navigate_to_pose.")
         return True
+
+    def publish_initial_pose(self, x, y, yaw, settle_time=2.0):
+        """Publish an initial pose to AMCL and give it time to converge."""
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = "map"
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.pose.position.x = float(x)
+        msg.pose.pose.position.y = float(y)
+        msg.pose.pose.position.z = 0.0
+        qz, qw = yaw_to_quaternion(yaw)
+        msg.pose.pose.orientation.x = 0.0
+        msg.pose.pose.orientation.y = 0.0
+        msg.pose.pose.orientation.z = qz
+        msg.pose.pose.orientation.w = qw
+        msg.pose.covariance = DEFAULT_COVARIANCE
+
+        self.get_logger().info(
+            f"Publishing initial pose: x={x:.3f}, y={y:.3f}, yaw={yaw:.3f} rad"
+        )
+
+        # Wait until at least one subscriber (AMCL) shows up, then publish.
+        # Publish a few times to be safe — AMCL occasionally drops the first.
+        t_end = time.time() + 5.0
+        while rclpy.ok() and self._initialpose_pub.get_subscription_count() == 0:
+            if time.time() > t_end:
+                self.get_logger().warn(
+                    "No subscribers on /initialpose after 5s. "
+                    "Publishing anyway (transient_local should latch it)."
+                )
+                break
+            rclpy.spin_once(self, timeout_sec=0.1)
+
+        for _ in range(3):
+            msg.header.stamp = self.get_clock().now().to_msg()
+            self._initialpose_pub.publish(msg)
+            t_pub_end = time.time() + 0.2
+            while rclpy.ok() and time.time() < t_pub_end:
+                rclpy.spin_once(self, timeout_sec=0.05)
+
+        self.get_logger().info(f"Letting AMCL settle for {settle_time:.1f}s...")
+        t_settle_end = time.time() + settle_time
+        while rclpy.ok() and time.time() < t_settle_end:
+            rclpy.spin_once(self, timeout_sec=0.1)
 
     def send_goal(self, x, y, yaw):
         """Send a single waypoint goal. Blocks until the goal completes."""
@@ -111,7 +176,6 @@ class WaypointNavigator(Node):
         self._goal_done = True
 
     def _feedback_cb(self, feedback_msg):
-        # Print remaining distance occasionally
         fb = feedback_msg.feedback
         d = fb.distance_remaining
         if d is not None:
@@ -120,14 +184,20 @@ class WaypointNavigator(Node):
 
 def main():
     parser = argparse.ArgumentParser(description="Navigate through fixed waypoints.")
-    parser.add_argument("--wait", type=float, default=30.0,
+    parser.add_argument("--wait", type=float, default=15.0,
                         help="Seconds to wait at each waypoint (default 30)")
     parser.add_argument("--loop", action="store_true",
                         help="Loop through the waypoints forever")
+    parser.add_argument("--skip-initial-pose", action="store_true",
+                        help="Skip publishing the initial pose to AMCL")
     args = parser.parse_args()
 
     rclpy.init()
     node = WaypointNavigator()
+
+    if not args.skip_initial_pose:
+        ix, iy, iyaw = INITIAL_POSE
+        node.publish_initial_pose(ix, iy, iyaw)
 
     if not node.wait_for_server():
         node.destroy_node()
@@ -144,12 +214,15 @@ def main():
                 node.get_logger().info("─" * 60)
 
                 ok = node.send_goal(x, y, yaw)
-                # ok = node.send_goal(x, y, yaw)
                 if not ok:
                     node.get_logger().warn(
-                        f"Failed to reach {name}. Continuing to next waypoint..."
-                        ok = node.send_goal(x, y, yaw)
+                        f"Failed to reach {name}. Retrying once..."
                     )
+                    ok = node.send_goal(x, y, yaw)
+                    if not ok:
+                        node.get_logger().warn(
+                            f"Retry failed for {name}. Continuing to next waypoint..."
+                        )
 
                 node.get_logger().info(f"Reached {name}. Waiting {args.wait} seconds...")
                 t_end = time.time() + args.wait
