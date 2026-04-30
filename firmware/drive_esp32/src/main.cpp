@@ -48,12 +48,12 @@
 //  IMU calibration offsets
 // ─────────────────────────────────────────────
 const float DEG2RAD = M_PI / 180.0f;
-const float ACCEL_OFFSET_X = 0.0780f;
-const float ACCEL_OFFSET_Y = -0.0230f;
-const float ACCEL_OFFSET_Z = -2.1333f;
-const float GYRO_OFFSET_X  = -2.7265f * DEG2RAD;
-const float GYRO_OFFSET_Y  = 1.7019f * DEG2RAD;
-const float GYRO_OFFSET_Z  = -0.7191f * DEG2RAD;
+const float ACCEL_OFFSET_X = -0.1307f;
+const float ACCEL_OFFSET_Y = -0.0135f;
+const float ACCEL_OFFSET_Z = -0.1095f;
+const float GYRO_OFFSET_X  = -2.6348f * DEG2RAD;
+const float GYRO_OFFSET_Y  =  1.7584f * DEG2RAD;
+const float GYRO_OFFSET_Z  = -0.9381f * DEG2RAD;
 
 Adafruit_MPU6050 mpu;
 
