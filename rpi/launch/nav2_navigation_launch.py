@@ -95,6 +95,11 @@ Visualization Manager:
       Size (m): 0.03
       Topic:
         Value: /scan
+    - Class: rviz_default_plugins/Odometry
+      Enabled: true
+      Name: Odom (EKF)
+      Topic:
+        Value: /odometry/filtered
     - Class: rviz_default_plugins/PoseArray
       Enabled: true
       Name: AMCL Particles
@@ -291,8 +296,8 @@ def make_nav2_params(map_yaml, init_x, init_y, init_yaw):
                 "general_goal_checker": {
                     "stateful": True,
                     "plugin": "nav2_controller::SimpleGoalChecker",
-                    "xy_goal_tolerance": 0.03,
-                    "yaw_goal_tolerance": 0.15,
+                    "xy_goal_tolerance": 0.20,
+                    "yaw_goal_tolerance": 0.25,
                 },
                 # ── REGULATED PURE PURSUIT ─────────────────────────────
                 # RPP separates rotation from translation: it rotates in
@@ -305,11 +310,11 @@ def make_nav2_params(map_yaml, init_x, init_y, init_yaw):
                     # ── Speed limits (matches your hardware) ──
                     "desired_linear_vel":          0.40,   # cruise speed (under 0.50 max)
                     "min_approach_linear_velocity": 0.20,  # hardware deadband minimum
-                    "max_angular_accel":            50.0,
+                    "max_angular_accel":            300.0,
                     "lookahead_time":               1.0,
-                    "lookahead_dist":               0.50,
-                    "min_lookahead_dist":           0.40,
-                    "max_lookahead_dist":           0.80,
+                    "lookahead_dist":               0.40,
+                    "min_lookahead_dist":           0.25,
+                    "max_lookahead_dist":           0.60,
                     "use_velocity_scaled_lookahead_dist": True,
 
                     # ── ROTATE-TO-HEADING — the key feature ──
@@ -473,7 +478,7 @@ def make_nav2_params(map_yaml, init_x, init_y, init_yaw):
                 # Hardware minimums are enforced in the ESP32 setMotor() PWM
                 # mapping — the smoother just makes sure we don't send weak
                 # commands that the motor can't act on.
-                "deadband_velocity":    [0.05, 0.0, 0.001],
+                "deadband_velocity":    [0.20, 0.0, 0.001],
                 "velocity_timeout":     0.5,
             }
         },
@@ -497,7 +502,7 @@ def make_nav2_params(map_yaml, init_x, init_y, init_yaw):
                 "transform_tolerance": 0.5,
                 "simulate_ahead_time": 2.0,
                 "max_rotational_vel": 2.48,
-                "min_rotational_vel": 1.0,
+                "min_rotational_vel": 2.0,
                 "rotational_acc_lim": 2.0,
             }
         },
@@ -579,7 +584,7 @@ def launch_setup(context, *args, **kwargs):
         name="base_link_to_imu",
         arguments=[
             "--x", "0", "--y", "0", "--z", "0.05",
-            "--roll", "3.14", "--pitch", "0", "--yaw", "0",
+            "--roll", "0", "--pitch", "0", "--yaw", "3.14",
             "--frame-id", "base_link", "--child-frame-id", "imu_link",
         ],
         output="screen",
