@@ -12,13 +12,17 @@
 #include <Adafruit_Sensor.h>
 #include <rmw_microros/rmw_microros.h>
 
-//Robot parameters
+// ─────────────────────────────────────────────
+//  Robot Parameters
+// ─────────────────────────────────────────────
 #define WHEEL_RADIUS  0.0809f
 #define WHEEL_BASE    0.2286f
 #define LEFT_ENC_CPR  550
 #define RIGHT_ENC_CPR 700
 
-
+// ─────────────────────────────────────────────
+//  Motor Pins
+// ─────────────────────────────────────────────
 #define LEFT_ENA   32
 #define LEFT_IN1   25
 #define LEFT_IN2   26
@@ -26,16 +30,23 @@
 #define RIGHT_IN3  27
 #define RIGHT_IN4  14
 
+// ─────────────────────────────────────────────
+//  Encoder Pins
+// ─────────────────────────────────────────────
 #define ENC_LA 34
 #define ENC_LB 35
 #define ENC_RA 36
 #define ENC_RB 39
 
-//Motor deadband
+// ─────────────────────────────────────────────
+//  Motor deadband
+// ─────────────────────────────────────────────
 #define LEFT_PWM_MIN  128
 #define RIGHT_PWM_MIN 128
 
-//IMU Calibration
+// ─────────────────────────────────────────────
+//  IMU calibration offsets
+// ─────────────────────────────────────────────
 const float DEG2RAD = M_PI / 180.0f;
 const float ACCEL_OFFSET_X = 0.0780f;
 const float ACCEL_OFFSET_Y = -0.0230f;
@@ -46,14 +57,18 @@ const float GYRO_OFFSET_Z  = -0.7191f * DEG2RAD;
 
 Adafruit_MPU6050 mpu;
 
-
+// ─────────────────────────────────────────────
+//  Encoder counters
+// ─────────────────────────────────────────────
 volatile long enc_left  = 0;
 volatile long enc_right = 0;
 
 void IRAM_ATTR isr_left()  { enc_left  += (digitalRead(ENC_LB) == HIGH) ?  1 : -1; }
 void IRAM_ATTR isr_right() { enc_right += (digitalRead(ENC_RB) == HIGH) ?  1 : -1; }
 
-
+// ─────────────────────────────────────────────
+//  micro-ROS objects
+// ─────────────────────────────────────────────
 rcl_publisher_t    odom_pub;
 rcl_publisher_t    imu_pub;
 rcl_subscription_t cmd_sub;
@@ -70,23 +85,36 @@ rcl_timer_t     odom_timer;
 rcl_timer_t     imu_timer;
 rcl_timer_t     sync_timer;
 
+// ─────────────────────────────────────────────
+//  Robot state
+// ─────────────────────────────────────────────
 double pos_x = 0, pos_y = 0, heading = 0;
 long   prev_left = 0, prev_right = 0;
 unsigned long prev_time = 0;
 
-
+// ─────────────────────────────────────────────
+//  Watchdog — stops motors if no cmd_vel arrives
+// ─────────────────────────────────────────────
 unsigned long last_cmd_time   = 0;
-const unsigned long CMD_TIMEOUT_MS = 300;  
+const unsigned long CMD_TIMEOUT_MS = 300;  // brake if silent for 300 ms
 
-
+// ─────────────────────────────────────────────
+//  Error helpers
+// ─────────────────────────────────────────────
 #define RCLC_CHECK(fn)      if ((fn) != RCL_RET_OK) { while (1) delay(100); }
 #define RCLC_SOFT_CHECK(fn) (fn)
 
-
+// ─────────────────────────────────────────────
+//  Motor Control
+//  FIX: speed == 0 now SHORT-BRAKES (both IN HIGH)
+//       instead of coasting (both IN LOW).
+//       On L298N: both IN LOW  = coast  (motor freewheels) ← old behaviour
+//                 both IN HIGH = brake  (windings shorted) ← fixed
+// ─────────────────────────────────────────────
 void setMotor(int ena, int in1, int in2, int pwm_ch, float speed, int pwm_min) {
     if (fabs(speed) < 0.001f) {
-        digitalWrite(in1, HIGH);   
-        digitalWrite(in2, HIGH);   
+        digitalWrite(in1, HIGH);   // FIX: was LOW — coast → now HIGH = short brake
+        digitalWrite(in2, HIGH);   // FIX: was LOW — coast → now HIGH = short brake
         ledcWrite(pwm_ch, 0);
         return;
     }
@@ -97,9 +125,12 @@ void setMotor(int ena, int in1, int in2, int pwm_ch, float speed, int pwm_min) {
     else           { digitalWrite(in1, LOW);  digitalWrite(in2, HIGH); }
 }
 
-
+// ─────────────────────────────────────────────
+//  cmd_vel Callback
+//  FIX: resets watchdog timer on every received message
+// ─────────────────────────────────────────────
 void cmd_callback(const void* msgin) {
-    last_cmd_time = millis();  
+    last_cmd_time = millis();  // FIX: reset watchdog
 
     const geometry_msgs__msg__Twist* cmd = (const geometry_msgs__msg__Twist*)msgin;
     float linear  = cmd->linear.x;
@@ -122,12 +153,16 @@ void cmd_callback(const void* msgin) {
     setMotor(RIGHT_ENB, RIGHT_IN3, RIGHT_IN4, 1, right_pwm, RIGHT_PWM_MIN);
 }
 
-
+// ─────────────────────────────────────────────
+//  Periodic time resync (every 30s)
+// ─────────────────────────────────────────────
 void sync_timer_callback(rcl_timer_t* timer, int64_t last_call_time) {
     rmw_uros_sync_session(1000);
 }
 
-
+// ─────────────────────────────────────────────
+//  Odometry Timer Callback  (20 Hz)
+// ─────────────────────────────────────────────
 void odom_timer_callback(rcl_timer_t* timer, int64_t last_call_time) {
     unsigned long now = millis();
     float dt = (now - prev_time) / 1000.0f;
@@ -162,7 +197,9 @@ void odom_timer_callback(rcl_timer_t* timer, int64_t last_call_time) {
     rcl_publish(&odom_pub, &odom_msg, NULL);
 }
 
-
+// ─────────────────────────────────────────────
+//  IMU Timer Callback  (50 Hz)
+// ─────────────────────────────────────────────
 void imu_timer_callback(rcl_timer_t* timer, int64_t last_call_time) {
     sensors_event_t a, g, temp;
     mpu.getEvent(&a, &g, &temp);
@@ -189,28 +226,30 @@ void imu_timer_callback(rcl_timer_t* timer, int64_t last_call_time) {
     rcl_publish(&imu_pub, &imu_msg, NULL);
 }
 
-
+// ─────────────────────────────────────────────
+//  setup()
+// ─────────────────────────────────────────────
 void setup() {
-    //Motor PWM
+    // ── Motor PWM ──────────────────────────────
     ledcSetup(0, 20000, 8); ledcAttachPin(LEFT_ENA,  0);
     ledcSetup(1, 20000, 8); ledcAttachPin(RIGHT_ENB, 1);
     pinMode(LEFT_IN1,  OUTPUT); pinMode(LEFT_IN2,  OUTPUT);
     pinMode(RIGHT_IN3, OUTPUT); pinMode(RIGHT_IN4, OUTPUT);
 
-    // Encoder interrupts
+    // ── Encoder interrupts ─────────────────────
     pinMode(ENC_LA, INPUT); pinMode(ENC_LB, INPUT);
     pinMode(ENC_RA, INPUT); pinMode(ENC_RB, INPUT);
     attachInterrupt(digitalPinToInterrupt(ENC_LA), isr_left,  RISING);
     attachInterrupt(digitalPinToInterrupt(ENC_RA), isr_right, RISING);
 
-    // IMU
+    // ── IMU ────────────────────────────────────
     Wire.begin(21, 22);
     if (!mpu.begin()) { while (1) delay(10); }
     mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
     mpu.setGyroRange(MPU6050_RANGE_500_DEG);
     mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
 
-   
+    // ── micro-ROS transport ────────────────────
     Serial.begin(115200);
     set_microros_transports();
     delay(2000);
@@ -222,7 +261,7 @@ void setup() {
 
     RCLC_CHECK(rclc_node_init_default(&node, "esp32_robot", "", &support));
 
-    
+    // ── Publishers ─────────────────────────────
     RCLC_CHECK(rclc_publisher_init_default(
         &odom_pub, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(nav_msgs, msg, Odometry), "odom"));
@@ -231,11 +270,12 @@ void setup() {
         &imu_pub, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu), "imu/data_raw"));
 
+    // ── Subscriber ─────────────────────────────
     RCLC_CHECK(rclc_subscription_init_default(
         &cmd_sub, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "cmd_vel"));
 
-  
+    // ── Timers ─────────────────────────────────
     RCLC_CHECK(rclc_timer_init_default(
         &odom_timer, &support, RCL_MS_TO_NS(50),    odom_timer_callback));  // 20 Hz
     RCLC_CHECK(rclc_timer_init_default(
@@ -243,7 +283,7 @@ void setup() {
     RCLC_CHECK(rclc_timer_init_default(
         &sync_timer, &support, RCL_MS_TO_NS(30000), sync_timer_callback));  // 0.033 Hz
 
-    
+    // ── Executor (4 handles: 3 timers + 1 subscriber) ──
     RCLC_CHECK(rclc_executor_init(&executor, &support.context, 4, &allocator));
     RCLC_CHECK(rclc_executor_add_timer(&executor, &odom_timer));
     RCLC_CHECK(rclc_executor_add_timer(&executor, &imu_timer));
@@ -251,7 +291,7 @@ void setup() {
     RCLC_CHECK(rclc_executor_add_subscription(
         &executor, &cmd_sub, &cmd_msg, &cmd_callback, ON_NEW_DATA));
 
-    
+    // ── Frame IDs ──────────────────────────────
     static char odom_frame[] = "odom";
     static char base_frame[] = "base_link";
     static char imu_frame[]  = "imu_link";
@@ -268,7 +308,12 @@ void setup() {
     last_cmd_time = millis();  // init watchdog so it doesn't fire immediately
 }
 
-
+// ─────────────────────────────────────────────
+//  loop()
+//  FIX: watchdog brakes both motors if no cmd_vel
+//       received within CMD_TIMEOUT_MS (300 ms).
+//       Protects against Nav2 crash / USB disconnect.
+// ─────────────────────────────────────────────
 void loop() {
     if (millis() - last_cmd_time > CMD_TIMEOUT_MS) {
         setMotor(LEFT_ENA,  LEFT_IN1,  LEFT_IN2,  0, 0.0f, LEFT_PWM_MIN);
