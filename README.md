@@ -4,7 +4,6 @@ An autonomous "TREBUCHET" robot built from the ground up for **STORM**, the ME 5
 
 <p align="center">
   <img src="docs/images/robot-on-field.jpg" width="48%" alt="Robot on the STORM field next to the HILL buckets"/>
-  <img src="docs/images/robot-top.jpg" width="40%" alt="Top view: helical ball storage, flywheel launcher, Raspberry Pi"/>
 </p>
 
 **Demo:** [media/demo.mp4](media/demo.mp4)
